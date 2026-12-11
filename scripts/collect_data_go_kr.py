@@ -85,7 +85,8 @@ MAX_LIST_WINDOW_ROWS = 17_500
 REFRESH_MIN_AGE_DAYS = 7        # 마지막 확인 후 이 기간이 지난 미완료 제안은 재확인
 REFRESH_WINDOW_DAYS = 365       # 최근 1년 내 제안만 재확인 대상
 REFRESH_BUDGET_DEFAULT = 200    # 실행 1회당 재확인에 쓸 최대 호출 수
-INCREMENTAL_OVERLAP_DAYS = 2    # 증분 목록 재조회 시 겹쳐 조회할 여유 일수
+INCREMENTAL_OVERLAP_DAYS = 2    # 마지막 실행일 기준 겹쳐 조회할 여유 일수
+INCREMENTAL_RESCAN_DAYS = 30    # 실행할 때마다 다시 훑는 최근 일수(지연 반영 데이터 대응)
 FIRST_INCREMENTAL_LOOKBACK_DAYS = 9
 MAX_WINDOW_ATTEMPTS = 3       # 목록 윈도우 열거 재시도 횟수(이후 결손 수용)
 
@@ -459,6 +460,14 @@ class Store:
         )
         self.conn.commit()
 
+    def api_usage_set(self, service: str, kind: str, day: str, calls: int) -> None:
+        self.conn.execute(
+            "INSERT INTO api_usage(service,kind,day,calls) VALUES(?,?,?,?) "
+            "ON CONFLICT(service,kind,day) DO UPDATE SET calls=excluded.calls",
+            (service, kind, day, calls),
+        )
+        self.conn.commit()
+
     def quota_observe(
         self, service: str, kind: str, remaining: int | None, limit_n: int | None
     ) -> None:
@@ -479,19 +488,28 @@ class Store:
 
     # -- windows ----------------------------------------------------------
     def ensure_yearly_windows(self, service: str, start: date, end: date) -> int:
-        """start~end를 연 단위 윈도우로 등록(이미 있으면 유지)."""
+        """start~end를 연 단위 윈도우로 등록.
+
+        주의: "그 해의 1월 1일"로 시작하는 윈도우가 이미 있으면 새로 만들지 않는다.
+        (매일 end_date가 하루씩 늘어나면서 당해 연도 윈도우가 무한히 중복 생성되는 것을 방지.
+         당해 연도 이후 새 데이터는 증분 수집이 담당한다.)
+        """
         created = 0
-        cursor = date(start.year, 1, 1)
-        if cursor < start:
-            cursor = start
-        while cursor <= end:
-            win_end = min(date(cursor.year, 12, 31), end)
-            cur = self.conn.execute(
-                "INSERT OR IGNORE INTO list_window(service,start_date,end_date) VALUES(?,?,?)",
-                (service, d2s(cursor), d2s(win_end)),
-            )
-            created += cur.rowcount if cur.rowcount > 0 else 0
-            cursor = win_end + timedelta(days=1)
+        year = start.year
+        while year <= end.year:
+            win_start = max(date(year, 1, 1), start)
+            win_end = min(date(year, 12, 31), end)
+            exists = self.conn.execute(
+                "SELECT 1 FROM list_window WHERE service=? AND start_date=? LIMIT 1",
+                (service, d2s(win_start)),
+            ).fetchone()
+            if exists is None:
+                cur = self.conn.execute(
+                    "INSERT OR IGNORE INTO list_window(service,start_date,end_date) VALUES(?,?,?)",
+                    (service, d2s(win_start), d2s(win_end)),
+                )
+                created += cur.rowcount if cur.rowcount > 0 else 0
+            year += 1
         self.conn.commit()
         return created
 
@@ -549,14 +567,32 @@ class Store:
         )
         self.conn.commit()
 
-    def deficient_windows(self, service: str) -> list[sqlite3.Row]:
-        """기대 행수보다 적게 받은(간헐적 빈 페이지 등) 윈도우 목록."""
-        return self.conn.execute(
+    def window_row_count(self, service: str, start: str, end: str) -> int:
+        """윈도우 구간에 실제로 DB에 적재된 목록 행 수."""
+        table = "civil_list" if service == "civil" else "proposal_list"
+        lo = start.replace("-", "") + "000000"
+        hi = end.replace("-", "") + "235959"
+        row = self.conn.execute(
+            f"SELECT COUNT(*) c FROM {table} WHERE reg_date >= ? AND reg_date <= ?",
+            (lo, hi),
+        ).fetchone()
+        return int(row["c"])
+
+    def deficient_windows(self, service: str) -> list[dict[str, Any]]:
+        """기대 행수보다 실제 적재 행수가 적은 윈도우 목록(DB 실측 기준)."""
+        rows = self.conn.execute(
             "SELECT * FROM list_window WHERE service=? AND state='done' "
-            "AND expected_rows IS NOT NULL AND fetched_rows < expected_rows "
-            "ORDER BY end_date DESC",
+            "AND expected_rows IS NOT NULL ORDER BY end_date DESC",
             (service,),
         ).fetchall()
+        deficient: list[dict[str, Any]] = []
+        for win in rows:
+            actual = self.window_row_count(service, win["start_date"], win["end_date"])
+            if actual < int(win["expected_rows"]):
+                item = dict(win)
+                item["actual_rows"] = actual
+                deficient.append(item)
+        return deficient
 
     def reset_window(self, service: str, start: str, end: str) -> None:
         self.conn.execute(
@@ -585,10 +621,11 @@ class Store:
         ).fetchone()
         attempts = (int(row["attempts"]) + 1) if row else 1
         new_state = "done" if attempts >= MAX_WINDOW_ATTEMPTS else "deferred"
+        actual = self.window_row_count(service, start, end)
         self.conn.execute(
-            "UPDATE list_window SET state=?, attempts=? WHERE service=? AND start_date=? "
-            "AND end_date=?",
-            (new_state, attempts, service, start, end),
+            "UPDATE list_window SET state=?, attempts=?, fetched_rows=? "
+            "WHERE service=? AND start_date=? AND end_date=?",
+            (new_state, attempts, actual, service, start, end),
         )
         self.conn.commit()
         return new_state
@@ -1074,9 +1111,15 @@ class Usage:
         with self._lock:
             pending = self._unflushed
             self._unflushed = 0
+            # 서버 헤더(오퍼레이션별 잔여량)와 로컬 카운터를 정합화한다.
+            # (프로세스가 중단되면 로컬 카운터가 실제보다 적을 수 있다.)
+            if self.remaining_quota is not None and self.limit is not None:
+                observed_used = max(0, self.limit - self.remaining_quota - pending)
+                if observed_used > self.used:
+                    self.used = observed_used
             self.used += pending
-        if pending:
-            self.store.api_usage_add(self.service, self.kind, self.day, pending)
+            total = self.used
+        self.store.api_usage_set(self.service, self.kind, self.day, total)
 
     def flush_observation(self) -> None:
         with self._lock:
@@ -1319,9 +1362,9 @@ def _enumerate_one_window(
             store.split_window(spec.key, start, end)
             return calls, 0, False
         want_first = min(spec.page_size, expected)
-        if len(rows) != want_first:
+        if len(rows) < want_first:
             raise TransientError(
-                f"첫 페이지 행수 불일치(기대 {want_first}, 실제 {len(rows)}) — {start}~{end}"
+                f"첫 페이지 행수 부족(기대 {want_first}, 실제 {len(rows)}) — {start}~{end}"
             )
         store.upsert_proposal_list(rows)
         pages_done = 1
@@ -1392,10 +1435,12 @@ def _fetch_pages(
                 {**params_base, "firstIndex": page, "recordCountPerPage": spec.page_size},
             )
             rows = payload.get("resultList") or []
-            if want is None or len(rows) == want:
+            # 기대보다 "많이" 오는 것은 최근 구간에 데이터가 지연 반영되어
+            # 페이지 경계가 밀린 경우다. 데이터를 버리지 않고 그대로 수용한다.
+            if want is None or len(rows) >= want:
                 return page, payload
             last_error = TransientError(
-                f"페이지 {page} 행수 불일치(기대 {want}, 실제 {len(rows)})"
+                f"페이지 {page} 행수 부족(기대 {want}, 실제 {len(rows)})"
             )
             if attempt < 3:
                 time.sleep(0.6 * attempt + random.random() * 0.4)
@@ -1417,13 +1462,24 @@ def enumerate_incremental(
     *,
     workers: int,
 ) -> dict[str, Any]:
-    """마지막 실행 이후 추가/변경된 목록을 재조회한다(최대 1주 공백 가정 반영)."""
+    """마지막 실행 이후 추가/변경된 목록을 재조회한다.
+
+    시작일 = min(마지막 실행일 - 2일, 오늘 - 30일).
+      - '마지막 실행일 - 2일': 실행 당일 오후에 API에 추가된 데이터(등록일이 전날인 경우 등)와
+        하루~이틀 공백을 덮는다.
+      - '오늘 - 30일': 등록일이 오래됐지만 API에 늦게 반영된 행(late-arriving)까지 잡기 위한
+        재스캔 구간. 건수가 많지 않아(공개제안 기준 일 60~70행, 약 40페이지) 부담이 적다.
+      - 실행일이 오래전이면(장기 공백) min 이 더 이른 날짜를 선택하므로 공백 전체가 커버된다.
+    """
     today = today_kst()
     meta_key = f"last_incremental_day:{spec.key}"
     last_raw = store.get_meta(meta_key)
     if last_raw:
         last_day = s2d(last_raw)
-        start = last_day - timedelta(days=INCREMENTAL_OVERLAP_DAYS)
+        start = min(
+            last_day - timedelta(days=INCREMENTAL_OVERLAP_DAYS),
+            today - timedelta(days=INCREMENTAL_RESCAN_DAYS),
+        )
     else:
         start = today - timedelta(days=FIRST_INCREMENTAL_LOOKBACK_DAYS)
     if start > today:
@@ -1447,9 +1503,9 @@ def enumerate_incremental(
         calls += 1
         rows = payload.get("resultList") or []
         expected = int(payload.get("resultCount") or 0)
-        if expected and len(rows) != min(spec.page_size, expected):
+        if expected and len(rows) < min(spec.page_size, expected):
             raise TransientError(
-                f"증분 첫 페이지 행수 불일치(기대 {min(spec.page_size, expected)}, 실제 {len(rows)})"
+                f"증분 첫 페이지 행수 부족(기대 {min(spec.page_size, expected)}, 실제 {len(rows)})"
             )
         if spec.key == "civil":
             rows_seen += store.upsert_civil_list(rows)
@@ -1458,17 +1514,24 @@ def enumerate_incremental(
             rows_seen += len(rows)
         if spec.paginated:
             total_pages = math.ceil(expected / spec.page_size)
-            for pages in _chunks(list(range(2, total_pages + 1)), workers):
-                payloads = _fetch_pages(
-                    client, spec,
-                    {"regFrom": d2api(win_start), "regTo": d2api(win_end)},
-                    pages, expected,
-                )
-                calls += len(pages)
-                for _page, page_payload in payloads:
-                    page_rows = page_payload.get("resultList") or []
-                    changed.extend(store.upsert_proposal_list(page_rows, detect_changes=True))
-                    rows_seen += len(page_rows)
+            try:
+                for pages in _chunks(list(range(2, total_pages + 1)), workers):
+                    payloads = _fetch_pages(
+                        client, spec,
+                        {"regFrom": d2api(win_start), "regTo": d2api(win_end)},
+                        pages, expected,
+                    )
+                    calls += len(pages)
+                    for _page, page_payload in payloads:
+                        page_rows = page_payload.get("resultList") or []
+                        changed.extend(
+                            store.upsert_proposal_list(page_rows, detect_changes=True)
+                        )
+                        rows_seen += len(page_rows)
+            except TransientError as exc:
+                # 증분 구간의 꼬리 페이지는 live 데이터라 count와 페이지가 어긋나기 쉽다.
+                # 일부 페이지가 비어도 다음 실행의 재스캔(30일)이 다시 덮으므로 부분 수용한다.
+                _log(f"[{spec.key}] 증분 일부 페이지 수집 실패(부분 수용): {exc}")
     store.set_meta(meta_key, d2s(today))
     return {"calls": calls, "rows": rows_seen,
             "changed": len(set(changed)),
@@ -1854,7 +1917,11 @@ def cmd_status(store: Store, args: argparse.Namespace) -> int:
             "SELECT COUNT(*) c FROM list_window WHERE service=? AND state='deferred'",
             (spec.key,),
         ).fetchone()["c"])
-        deficient = len(store.deficient_windows(spec.key))
+        deficient_list = store.deficient_windows(spec.key)
+        deficient = len(deficient_list)
+        deficient_rows = sum(
+            int(w["expected_rows"]) - int(w["actual_rows"]) for w in deficient_list
+        )
         last_inc = store.get_meta(f"last_incremental_day:{spec.key}")
 
         print(f"\n[{spec.key}] {spec.label}")
@@ -1862,7 +1929,8 @@ def cmd_status(store: Store, args: argparse.Namespace) -> int:
               f"({(item_rows / list_rows * 100) if list_rows else 0:.1f}%)")
         print(f"  대기열: {queue}")
         print(f"  윈도우: 완료 {windows_done} / 미완료 {windows_pending} / "
-              f"재시도대기 {windows_deferred} / 행수부족 {deficient}")
+              f"재시도대기 {windows_deferred} / 행수부족 {deficient}개"
+              f"({deficient_rows:,}행)")
         print(f"  오늘 사용(목록/상세): {used['list']:,} / {used['item']:,} "
               f"(마지막 확인 서버 잔여: {fmt_int(server_remaining['list'])} / "
               f"{fmt_int(server_remaining['item'])})")
