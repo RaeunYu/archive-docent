@@ -179,8 +179,12 @@ python3 scripts/collect_data_go_kr.py run --repair --detail-since 20200101
 
 ```
 archive-docent/
+├── .github/
+│   └── pull_request_template.md  # PR 초안·검증·체크리스트 템플릿
+├── AGENTS.md                     # 에이전트 최상위 정책 (팀·PR·API 호출 규칙)
 ├── data/                       # SQLite DB, 실행 로그 (gitignore)
 ├── data_go_kr_specified_docs/  # 공공데이터포털 공개 문서/예시 (원본)
+├── docs/agents/                 # 에이전트 팀 구성·워크플로 규칙
 ├── scripts/
 │   └── collect_data_go_kr.py   # 수집기 본체
 ├── .env                        # 서비스 키 (gitignore)
