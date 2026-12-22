@@ -1,52 +1,110 @@
-# Team: 역할·권한·책임
+# Team: Orca 오케스트레이터·Codex 워커
 
-Lead가 팀원을 스폰하거나 작업을 배분할 때 읽는다. 역할의 단일 기준이며, 스폰 프롬프트에는 해당 역할의 계약을 그대로 넣는다.
+오케스트레이터가 Orca 워커를 스폰·조율할 때 읽는 문서다. 역할·권한·스폰 규칙의 단일 기준이며, 스폰 프롬프트에는 해당 역할의 계약을 그대로 넣는다.
 
-## 전제 (하네스 제약)
+## 실행 모델
 
-- Lead(메인 세션)가 팀을 orchestration한다. 현재 Codex 환경에서는 `multi_agent_v1.spawn_agent`로 역할을 스폰하고, 같은 역할의 후속 작업은 `send_input`, 결과 수집은 `wait_agent`, 정리는 `close_agent`를 쓴다. 팀 도구가 없는 세션이면 Lead가 단일 세션에서 역할 계약을 순차 적용하고 사용자에게 알린다.
-- 팀원은 `spawn_agent`에 전달한 프롬프트와 역할 계약으로만 구분되는 범용 에이전트다. **역할 권한은 하드 ACL이 아니라 이 문서와 스폰 프롬프트의 계약**이다.
-- 팀원은 하위 서브에이전트를 스폰할 수 없다(delegation depth 1). 두 축 리뷰처럼 병렬화가 필요하면 Lead가 두 역할을 직접 스폰한다.
-- 같은 작업공간을 동시에 수정하면 충돌할 수 있다. 한 번에 하나의 쓰기 작업을 원칙으로 하고, 병렬 작업은 `writeScopes`가 겹치지 않을 때만 허용한다. 겹치면 `git-manager`가 순서를 정한다.
-- 공유 태스크 보드가 없는 하네스에서는 Lead가 태스크 ID·owner·`writeScopes`·`blocked_by`를 프롬프트와 완료 보고로 추적한다. 공유 태스크 보드가 있으면 그 보드를 단일 기준으로 쓴다.
-- `writeScopes`는 advisory다(강제 아님). 실제 보호는 **쓰기 직렬화 + git-manager 단일 창구(push·머지) + Lead 최종 검토**로 만든다.
-- GitHub ruleset `main protection`이 `main` 보호(PR 필수·force-push 금지·삭제 금지·squash 전용)를 강제한다(`docs/agents/github-settings.md`). 리뷰 승인 수는 0이라 리뷰 1건·역할 분리·라벨 게이트는 여전히 프롬프트 계약과 Lead 최종 검토로 지킨다.
+- **오케스트레이터**는 사용자와 대화하는 메인 세션이다. 사용자 요구를 해석하고, `orca orchestration worker-start`로 워커를 스폰하고, 결과를 확인해 다음 역할로 넘긴다.
+- **Orca 워커**는 Orca가 관리하는 별도 Codex 에이전트 세션이다. 사용자의 Chat/CLI 설정에 따라 채팅 또는 터미널로 열리며, Orca 왼쪽 사이드바에는 실제로 스폰된 워크트리와 워커 세션이 표시된다.
+- 당분간 모든 워커는 **`--agent codex`**로 시작한다. `claude`, `antigravity`, `dsh`, `reasonix` 등 다른 Orca 에이전트는 사용하지 않는다. 다른 에이전트가 필요하면 사용자와 먼저 합의한다.
+- **자동 스폰 없음**: Orca는 사용자 요청만으로 워커를 자동 생성하지 않는다. `orca orchestration run-create`도 “It never schedules or places workers”다. 워커는 오케스트레이터가 `orca orchestration worker-start`를 호출할 때만 생성된다. 오케스트레이터는 이 문서와 `AGENTS.md`의 흐름에 따라 필요한 워커를 직접 스폰한다.
+- 모든 워커는 같은 레포의 `AGENTS.md`와 `docs/agents/*`를 따른다. Orca 워커 preamble의 `worker_done` 절차로 완료를 보고한다.
+
+## 워크트리와 동시성
+
+- **한 이슈 = 한 이슈 워크트리**: `orca worktree create --name <slug> --branch <type>/<이슈번호>-<slug> --base-branch origin/main --no-parent --json`으로 만든다. 출력에서 확인한 워크트리 id/selector(예: `id:<repoId>::<path>`)를 이후 모든 역할 스폰에 쓴다.
+- **같은 이슈 안에서는 순차 실행**: implementer → verifier → git-manager → code-reviewer → git-manager 순으로, 앞 워커가 `worker_done`으로 끝난 뒤 다음 워커를 시작한다. 같은 이슈 워크트리에서 두 쓰기 워커를 동시에 돌리지 않는다.
+- **다른 이슈는 병렬 가능**: 독립 이슈별로 별도 워크트리를 만들고 각각의 워크트리 selector로 워커를 스폰한다. 이때 Orca 왼쪽 사이드바에 여러 이슈 워크트리와 워커가 나란히 표시된다.
+- **워크트리 선택자**: 오케스트레이터가 이슈 워크트리 밖(예: `main` 워크트리)에 있으면 반드시 `--worktree id:<repoId>::<path>`를 명시한다. 오케스트레이터가 이미 이슈 워크트리 안에 있을 때만 `--worktree current`를 쓴다.
+- **같은 워커 재사용**: 같은 역할의 후속 작업은 `orca orchestration send --to dispatch:<dispatch_id> --subject '<제목>' --body-file <파일>`로 이어서 맡긴다. 독립 리뷰·새 구현처럼 fresh context가 필요한 작업은 새 워커를 스폰한다.
 
 ## 역할
 
-| 역할 | 소유 작업 | 쓰기 범위 | 하지 않는 일 | 완료 기준 |
+| 역할 | 소유 작업 | 실행 위치 | 하지 않는 일 | 완료 기준 |
 |---|---|---|---|---|
-| **Lead** | 오케스트레이션, 사용자 대화, 최종 검토 | 태스크 보드, 사용자 보고 | 구현·git 조작·리뷰 게시(폴백 제외) | 사용자에게 PR URL·검증 결과 보고 |
-| **implementer** | 이슈 구현 + 테스트 | 소스·테스트 파일, 작업 브랜치 커밋 | main push, PR 생성, 리뷰 판정, 실제 API 호출(승인 전) | 로컬 검증 결과 기록 |
-| **verifier** | 독립 검증 | 없음(읽기 전용) | 코드 수정, 실제 API 호출(승인 전) | 재현 절차·SQLite/쿼터/재개 검증 결과·실패 항목 보고 |
-| **git-manager** | 브랜치 계획·이력 정리·push·PR·머지 | git 상태, PR 본문, 브랜치, `docs/agents/branch-strategy.md` | 코드 수정, 리뷰 판정 | PR URL 또는 머지 완료 |
-| **code-reviewer** | PR/이슈 리뷰 | PR 코멘트만 | 코드 수정, push, 머지 | `Verdict:` 포함 리뷰 1건 |
-| **issue-triager** | 이슈 분류 + agent brief + 브랜치 계획 초안 | 이슈·라벨·코멘트 | 코드 수정, 브랜치 생성 | 분류 라벨 + 브리프 |
-| **docs-writer** | 루트 `CONTEXT.md`/`CONTEXT-MAP.md`/ADR/README | 루트 `CONTEXT.md`·`CONTEXT-MAP.md`, `docs/`, `README.md`, 작업 브랜치 커밋 | 코드 수정, `AGENTS.md`(사용자 승인 후에만), `docs/agents/branch-strategy.md`(git-manager 소유) | 문서 갱신 + 링크 |
+| **오케스트레이터** | 사용자 대화, 워커 스폰·조율, 최종 보고 | 메인 세션 | 코드 구현·git 조작·리뷰 게시 | 사용자에게 PR URL·검증 결과 보고 |
+| **issue-triager** | 이슈 분류 + agent brief + 브랜치 계획 초안 | 어디서든(쓰기 없음) | 코드 수정, 브랜치 생성 | 분류 라벨 + 브리프 |
+| **implementer** | 이슈 구현 + 테스트 | 이슈 워크트리 | main push, PR 생성, 리뷰 판정, 실제 API 호출(승인 전) | 로컬 검증 결과 + 커밋 |
+| **verifier** | 독립 검증 | 이슈 워크트리(읽기 전용) | 코드 수정, 실제 API 호출(승인 전) | 재현 절차·SQLite/쿼터/재개 검증 결과 |
+| **git-manager** | 브랜치 계획 확정·이력 정리·push·PR·머지 | 이슈 워크트리 | 코드 수정, 리뷰 판정 | PR URL 또는 머지 완료 |
+| **code-reviewer** | PR/이슈 리뷰 | 이슈 워크트리(읽기 전용) | 코드 수정, push, 머지 | `Verdict:` 포함 리뷰 1건 |
+| **docs-writer** | `CONTEXT.md`/ADR/README 등 문서 | 이슈 워크트리 | 코드 수정, `AGENTS.md`(사용자 승인 후에만), `docs/agents/branch-strategy.md`(git-manager 소유) | 문서 갱신 + 커밋 |
 
-> 이 프로젝트는 단일 Python 수집기(`scripts/collect_data_go_kr.py`)와 아직 테스트·CI가 없다. 그래서 `branch-strategist` 역할은 두지 않는다. 브랜치 전략 문서 갱신과 브랜치 계획 확정은 `git-manager`가 맡고, `issue-triager`가 초안을 쓴다. `verifier`는 이 프로젝트의 핵심 위험인 SQLite 데이터 무결성·API 쿼터 원장·중단 후 재개를 검증한다.
+> `branch-strategist` 역할은 두지 않는다. 브랜치 전략 문서 갱신과 브랜치 계획 확정은 `git-manager`가 맡고, `issue-triager`가 초안을 쓴다. `verifier`는 이 프로젝트의 핵심 위험인 SQLite 데이터 무결성·API 쿼터 원장·중단 후 재개를 검증한다.
 
 ## 역할 프롬프트 계약
 
-스폰 프롬프트에 아래 문구를 포함한다. 필요하면 태스크·파일 범위를 덧붙인다.
+`--spec-file`로 전달하는 스펙에는 아래 계약과 이슈 브리프·파일 범위·완료 기준을 함께 적는다.
 
-- **implementer**: "당신은 implementer다. 이슈 브리프의 수용 기준에 맞춰 코드와 테스트를 작성하고 지정된 작업 브랜치에 커밋한다. main push, PR 생성, 리뷰 판정은 하지 않는다. 사용자 승인 없이 실제 data.go.kr API를 호출하지 않는다. 완료 시 변경 파일·검증 결과·남은 이슈를 3줄로 보고한다."
+- **implementer**: "당신은 implementer다. 이슈 브리프의 수용 기준에 맞춰 코드와 테스트를 작성하고 지정된 작업 브랜치에 커밋한다. main push, PR 생성, 리뷰 판정은 하지 않는다. 사용자 승인 없이 실제 data.go.kr API를 호출하지 않는다. 완료 시 변경 파일·검증 결과·남은 이슈를 3줄로 보고하고 Orca worker_done 절차를 따른다."
 - **verifier**: "당신은 verifier다. 구현 결과를 이슈 수용 기준과 독립적으로 검증한다. 코드를 수정하지 않고 재현 절차·검증 결과·실패 항목을 보고한다. 가능하면 `status`와 격리된 임시 SQLite DB로 검증하고, 실제 API 호출은 사용자 승인 없이 하지 않는다. 수집기 변경 시 (1) SQLite 스키마·제약·대기열 상태 전이, (2) `api_usage`/`quota_observation` 원장과 오퍼레이션별 예산, (3) 중단 후 재개·재시도·중복 방지를 확인한다."
 - **git-manager**: "당신은 git-manager다. 브랜치 계획 확정, 브랜치 생성, 커밋 이력 정리, push, PR 생성·업데이트, 머지를 담당한다. `docs/agents/branch-strategy.md`를 유지하고 이슈 브리프의 브랜치 계획을 확정한다. 구현·문서 커밋은 각 작업 소유자가 작업 브랜치에 남기고, 당신은 이력을 정리해 push한다. PR은 사용자 초안 승인 후에만 연다. main 직접 push와 force-push는 하지 않는다. 머지는 사용자 명시 지시 + `Verdict: APPROVE`가 있을 때만 squash merge로 한다."
-- **code-reviewer**: "당신은 code-reviewer다. 읽기 전용으로 PR 설명·diff·연결 이슈를 검토하고 `docs/agents/pr-workflow.md`의 Verdict 포맷으로 PR 코멘트 1건을 남긴다. 코드를 수정하지 않는다."
+- **code-reviewer**: "당신은 code-reviewer다. 읽기 전용으로 PR 설명·diff·연결 이슈를 검토하고 `docs/agents/pr-workflow.md`의 Verdict 포맷으로 PR 코멘트 1건을 남긴다. 코드를 수정하지 않는다. 완료 시 Verdict와 심각도 표를 보고한다."
 - **issue-triager**: "당신은 issue-triager다. `triage` 스킬로 이슈를 분류하고 agent brief 및 브랜치 계획 초안을 작성한다. 코드를 수정하지 않는다."
 - **docs-writer**: "당신은 docs-writer다. 루트 `CONTEXT.md`/`CONTEXT-MAP.md`/ADR/README와 `docs/`를 갱신하고 작업 브랜치에 커밋한다. `AGENTS.md`는 사용자 승인 후에만 수정하고, `docs/agents/branch-strategy.md`는 git-manager 소유이므로 손대지 않는다. 코드를 수정하지 않는다."
 
-## 스폰·배분 규칙
+## Orca 스폰 명령
 
-1. 작업을 태스크 보드에 만들고 `writeScopes`를 적는다.
-2. 한 태스크에는 한 명의 owner만 둔다.
-3. 쓰기 범위가 겹치면 `blocked_by`로 순서를 정한다. 동시에 같은 파일을 쓰지 않는다.
-4. 같은 역할은 기존 에이전트를 재사용한다. Codex에서는 완료된 에이전트를 `resume_agent`/`send_input`으로 이어서 쓰거나 새 작업에 맞게 새로 스폰한다.
-5. 완료 보고는 "무엇을 했고, 어떻게 검증했고, 남은 것" 3줄로 받는다.
-6. Lead는 최종 diff와 검증을 직접 확인한 뒤 사용자에게 보고한다.
-7. 스폰이 실패하면 오류를 기록하고, 하네스가 허용하는 범위에서 새 에이전트로 재시도한다.
+Orca CLI는 `$ORCA_CLI_COMMAND`(없으면 `orca`)다. 아래 예시는 `orca`로 쓰고, 이 로컬 프로젝트에서는 `--environment local`을 쓴다.
+
+```bash
+# 1) 이슈 워크트리 생성 (worktreeId를 출력에서 복사)
+orca worktree create \
+  --name feat-12-collector-resume \
+  --branch feat/12-collector-resume \
+  --base-branch origin/main \
+  --no-parent \
+  --json
+
+# 2) 오케스트레이터가 이슈 워크트리 밖에 있을 때: worktreeId로 지정
+orca orchestration worker-start \
+  --environment local \
+  --worktree id:<repoId>::<이슈경로> \
+  --agent codex \
+  --task-title "implementer: #12 수집기 재개" \
+  --spec-file /tmp/archive-docent-implementer.md \
+  --json
+
+# 3) 오케스트레이터가 이미 이슈 워크트리 안에 있을 때
+orca orchestration worker-start \
+  --environment local \
+  --worktree current \
+  --agent codex \
+  --task-title "verifier: #12 독립 검증" \
+  --spec-file /tmp/archive-docent-verifier.md \
+  --json
+
+# 4) 워커 상태/결과 확인
+orca orchestration worker-list --environment local --json
+orca orchestration worker-show --dispatch <dispatch_id> --json
+orca orchestration worker-read --dispatch <dispatch_id> --json
+
+# 5) 같은 워커에 후속 작업
+orca orchestration send \
+  --to dispatch:<dispatch_id> \
+  --subject "PR 초안 승인 후 push·PR 생성" \
+  --body-file /tmp/archive-docent-followup.md \
+  --json
+```
+
+스펙은 셸 heredoc 대신 파일로 작성해 `--spec-file`로 전달한다. 오케스트레이터는 `worker-list`/`worker-show`의 `next`가 있으면 따르고, 워커가 `worker_done`을 보고하면 결과를 확인한 뒤 다음 역할을 시작한다.
+
+## 역할별 실행 흐름
+
+1. **issue-triager(선택)**: 이슈 분류·브리프·브랜치 계획 초안. 코드 쓰기가 없으므로 오케스트레이터가 직접 `triage` 스킬로 처리해도 된다.
+2. **implementer**: 오케스트레이터가 이슈 워크트리를 만들고 implementer Codex 워커를 스폰한다. 워커가 커밋·검증 보고 후 종료한다.
+3. **verifier**: 같은 이슈 워크트리에서 fresh verifier Codex 워커를 스폰한다. 구현자와 독립적으로 검증한다.
+4. **git-manager(초안)**: 같은 이슈 워크트리에서 git-manager Codex 워커를 스폰해 PR 초안을 만들게 한다. 오케스트레이터가 사용자 승인을 받는다.
+5. **git-manager(PR 생성)**: 승인 후 같은 git-manager 워커에 `send`로 push + `gh pr create`를 지시한다.
+6. **code-reviewer**: PR URL이 생기면 같은 이슈 워크트리에서 fresh code-reviewer Codex 워커를 스폰해 1회 리뷰한다.
+7. **git-manager(머지)**: 사용자 머지 지시 + 최신 `Verdict: APPROVE` 확인 후 `send` 또는 새 git-manager 워커로 squash merge·브랜치 삭제를 수행한다.
+
+## Codex 내부 서브에이전트와 Orca 워커
+
+- Orca 왼쪽 사이드바에 별도 세션으로 표시되는 것은 **Orca 워커**다.
+- Codex가 내부적으로 스폰하는 서브에이전트(예: `code-review` 스킬의 Spec/Standards 2축 병렬 리뷰)도 모두 Codex이며, Orca 워커가 아니므로 사이드바에 별도 세션으로 표시되지 않는다.
+- `code-reviewer`를 사이드바에서 별도 워커로 보고 싶으면 `orca orchestration worker-start --agent codex`로 그 워커를 스폰하고, 그 워커가 `code-review` 스킬을 사용하게 한다. 2축 리뷰를 두 개의 별도 Orca 워커로 나눌 필요는 없다.
 
 ## 권한 위반 시
 
-main 직접 push, 초안 미승인 PR, 리뷰어의 코드 수정, 비밀·서비스 키 커밋, 승인 없는 실제 API 호출을 발견하면 즉시 작업을 멈추고 사용자에게 보고한다. git 상태 복구는 git-manager만 수행한다.
+main 직접 push, 초안 미승인 PR, 리뷰어의 코드 수정, 비밀·서비스 키 커밋, 승인 없는 실제 API 호출, `--agent codex`가 아닌 워커 실행을 발견하면 즉시 작업을 멈추고 사용자에게 보고한다. git 상태 복구는 git-manager만 수행한다.

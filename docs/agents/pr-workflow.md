@@ -1,12 +1,12 @@
 # PR Workflow
 
-PR을 열거나, 리뷰하거나, 머지할 때 읽는다. PR 절차의 단일 기준이다.
+PR을 열거나, 리뷰하거나, 머지할 때 읽는다. PR 절차의 단일 기준이다. 모든 워커는 Orca가 관리하는 Codex 에이전트다.
 
 ## 1. 초안 승인 (PR 생성 전)
 
-1. `git-manager`가 `.github/pull_request_template.md` 형식으로 초안(제목·본문·변경 파일·검증 계획·리스크)을 만든다.
-2. Lead가 초안을 사용자에게 그대로 보여주고 명시적 승인을 요청한다.
-3. 사용자가 "진행/열어/승인"으로 답하면 `git-manager`가 push + `gh pr create`를 실행한다.
+1. 오케스트레이터가 이슈 워크트리의 `git-manager` Codex 워커에게 `.github/pull_request_template.md` 형식의 초안(제목·본문·변경 파일·검증 계획·리스크)을 만들게 한다.
+2. 오케스트레이터가 초안을 사용자에게 그대로 보여주고 명시적 승인을 요청한다.
+3. 사용자가 "진행/열어/승인"으로 답하면 오케스트레이터가 같은 `git-manager` 워커에 후속 지시(`orca orchestration send --to dispatch:<id>`)를 보내 push + `gh pr create`를 실행하게 한다.
 
 완료: PR URL 확보.
 
@@ -20,21 +20,23 @@ Phase 1에는 PR 오픈 웹훅이 없고 draft PR도 쓰지 않으므로, 리뷰
 
 | 조건 | 동작 |
 |---|---|
-| PR 생성 직후(초안 승인 후) | Lead가 `code-reviewer`를 스폰해 리뷰 1회 |
-| 세션 시작 시 `ready-for-agent` 라벨 PR 발견 | `code-reviewer` 리뷰 1회 |
+| PR 생성 직후(초안 승인 후) | 오케스트레이터가 같은 이슈 워크트리에 `code-reviewer` Codex 워커를 스폰해 리뷰 1회 |
+| 세션 시작 시 `ready-for-agent` 라벨 PR 발견 | 오케스트레이터가 `code-reviewer` Codex 워커를 스폰해 리뷰 1회 |
 | 사용자 요청 | 리뷰 1회 |
 | `REQUEST_CHANGES` 후 수정 커밋 | 재리뷰 1회 |
 | `skip-agent-review` 라벨 | 리뷰 생략 |
 | Phase 2: PR `ready_for_review` 전환 이벤트·웹훅 | Actions 자동 리뷰(예정) |
 
 - push마다 자동 재리뷰하지 않는다.
+- Orca는 PR 생성·세션 시작·라벨을 자동 감시하지 않는다. 아래 트리거는 오케스트레이터가 `worker-start`를 호출해 실행한다.
 - 리뷰는 PR당 **요약 코멘트 1건**을 유지한다. 재리뷰는 기존 코멘트를 수정(PATCH)하거나 같은 스레드에 코멘트 1건만 추가한다.
-- **이슈 리뷰(코드 변경 없음)**: 사용자가 이슈에 `ready-for-agent` 라벨을 붙이거나 코멘트로 태그하면, 다음 세션 시작 시 Lead가 스캔해 `code-reviewer`에게 넘긴다.
+- **이슈 리뷰(코드 변경 없음)**: 사용자가 이슈에 `ready-for-agent` 라벨을 붙이거나 코멘트로 태그하면, 다음 세션 시작 시 오케스트레이터가 스캔해 `code-reviewer` Codex 워커에게 넘긴다.
+- `code-reviewer`는 새 워커로 스폰한다. `implementer` 워커를 재사용해 자기 PR을 리뷰하게 하지 않는다. Orca 워크트리 selector는 같은 이슈 워크트리를 쓴다.
 
 ## 3. 리뷰 기준과 포맷
 
 - 2축 리뷰: **Spec**(연결 이슈의 수용 기준 충족?) + **Standards**(`AGENTS.md`·`docs/agents/`·`data_go_kr_specified_docs/AGENTS.md` 규칙 준수?). `code-review` 스킬을 사용한다.
-- `code-review` 스킬은 두 축을 병렬 서브에이전트로 수행한다. 팀원은 delegation depth 1(하위 서브에이전트 스폰 불가)이므로 Phase 1 팀원 세션에서는 두 축을 인라인으로 수행한다.
+- `code-review` 스킬은 두 축을 병렬 서브에이전트로 수행한다. `code-reviewer` Codex 워커가 이 스킬을 실행할 때 생기는 내부 서브에이전트는 Orca 워커가 아니며 Orca 왼쪽 사이드바에 별도 세션으로 표시되지 않는다. 사이드바에는 `code-reviewer` 워커 하나만 보인다.
 - **심각도 기준**: Critical = 보안·데이터 손실·API 쿼터 초과·머지 반드시 차단. Major = 정책/정합성 위반으로 수집·재개·워크플로가 왜곡됨. Minor = 개선·문구·문서화. Critical/Major가 남아 있으면 `REQUEST_CHANGES`.
 - 결과는 PR 코멘트 1건:
 
@@ -64,13 +66,13 @@ Verdict: APPROVE | REQUEST_CHANGES
 ## 4. 머지
 
 - 전제: 사용자의 명시적 머지 지시 + 최신 커밋 기준 `Verdict: APPROVE`.
-- `git-manager`가 `gh pr merge <번호> --squash --delete-branch`를 실행하고 `main`을 pull 한다.
+- 오케스트레이터가 같은 이슈 워크트리의 `git-manager` Codex 워커에게 후속 지시를 보내 `gh pr merge <번호> --squash --delete-branch`를 실행하고 `main`을 pull 하게 한다.
 - 사용자의 GitHub UI 직접 머지는 사용자 권한이며 에이전트 게이트(지시+APPROVE) 밖이다(허용).
 - 완료: `main`에 squash 커밋 1개, 원격 브랜치 삭제.
 
 ## 5. 예외와 실패 처리
 
-- 리뷰어가 없거나 팀 도구를 쓸 수 없으면 Lead가 `subagent`로 `code-reviewer` 계약을 실행한다.
+- `code-reviewer` 워커 스폰이 실패하면 `worker-start` 실패 영수증을 그대로 따르고 사용자에게 보고한다. 다른 하네스 서브에이전트로 대체하지 않는다.
 - 리뷰 중 사용자가 중단을 요청하면 Verdict 없이 머지하지 않는다.
 - PR이 400줄/20파일을 넘으면 리뷰어가 분할을 권고하고, 분할 여부는 사용자가 결정한다. 문서 전용 변경은 400줄을 넘어도 분할 의무가 없다(권고).
 - **Phase 2(예정)**: GitHub Actions CI를 도입하고 `pull_request` 이벤트에서 테스트를 실행한다. Codex 보조 리뷰는 보류 중이며, 도입 시 보조 리뷰로만 쓴다.

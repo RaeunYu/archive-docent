@@ -1,6 +1,6 @@
 # Branch Strategy
 
-`git-manager`가 유지하는 문서다. 브랜치를 만들거나 PR을 열기 전에 읽는다. 변경은 PR로만 한다.
+`git-manager` Codex 워커가 유지하는 문서다. 이슈 워크트리를 만들거나 브랜치를 만들거나 PR을 열기 전에 읽는다. 변경은 PR로만 한다.
 
 ## 모델: 트렁크 기반
 
@@ -24,6 +24,22 @@
 - 이슈가 없는 chore/docs는 `{type}/{slug}`를 허용한다. 코드 PR은 이슈 번호가 필수다.
 - 한 이슈에 PR이 여러 개 필요하면 `{type}/{이슈번호}-{slug}-{part}`를 쓴다.
 
+## 이슈 워크트리
+
+- 한 이슈는 하나의 Orca 워크트리에서 진행한다. 오케스트레이터가 이슈 시작 시 만든다.
+
+```bash
+orca worktree create \
+  --name feat-12-collector-resume \
+  --branch feat/12-collector-resume \
+  --base-branch origin/main \
+  --no-parent \
+  --json
+```
+
+- 출력에서 확인한 워크트리 id/selector(예: `id:<repoId>::<path>`)를 implementer·verifier·git-manager·code-reviewer 워커의 `--worktree` selector로 쓴다.
+- 오케스트레이터가 이미 그 이슈 워크트리 안에 있을 때만 `--worktree current`를 쓴다.
+
 ## 이슈별 브랜치 계획
 
 `issue-triager`가 `ready-for-agent` 브리프를 쓸 때 아래 블록을 **초안**으로 포함한다.
@@ -36,7 +52,7 @@
 - 머지 기준: 로컬 검증 통과, 리뷰 APPROVE
 ```
 
-`git-manager`가 이 초안이 전략과 맞는지 확인·수정해 확정한다.
+`git-manager` Codex 워커가 이 초안이 전략과 맞는지 확인·수정해 확정한다.
 
 ## 커밋
 
@@ -54,4 +70,5 @@
 ## 직렬화
 
 - checkout·브랜치 전환은 `git-manager`만 한다. 다른 역할은 checkout하지 않는다.
-- 동시에 하나의 쓰기 작업만 한다. 병렬이 필요하면 사용자와 상의해 worktree 도입을 결정한다.
+- 한 이슈 워크트리에서는 한 번에 하나의 쓰기 워커만 실행한다. 앞 워커가 `worker_done`으로 끝난 뒤 다음 역할 워커를 스폰한다.
+- 서로 독립적인 이슈는 별도 `orca worktree create` 워크트리에서 병렬로 진행할 수 있다. 같은 워크트리나 같은 파일을 두 쓰기 워커가 동시에 수정하지 않는다.
