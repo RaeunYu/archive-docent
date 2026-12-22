@@ -33,7 +33,7 @@ rm -f "$tmp_db"
 - **API 쿼터 원장**: `api_usage`(service×kind×day)와 `quota_observation` 기록, 오퍼레이션별(목록/상세) 예산·안전 여유분, KST 자정 경계.
 - **재개·중복**: 실행 중단 후 재실행 시 이미 받은 행을 다시 호출하지 않는지, 목록 윈도우 재개(`pages_done`), 상세 대기열 우선순위, `--repair` 동작.
 - **비밀 관리**: `.env`/`DATA_GO_KR_SERVICE_KEY`가 로그·문서·커밋에 노출되지 않는지.
-- **워커 환경**: 모든 검증은 `--agent codex`로 스폰된 Orca 워커가 수행하고, 이슈 워크트리 selector를 공유한다.
+- **워커 환경**: 독립 검증은 이슈 워크트리에서 실행되는 `verifier`가 수행한다. 역할·스폰·selector 기준은 `docs/agents/team.md`를 따른다.
 
 ## CI
 

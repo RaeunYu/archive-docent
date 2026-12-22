@@ -1,6 +1,6 @@
 # Branch Strategy
 
-`git-manager` Codex 워커가 유지하는 문서다. 이슈 워크트리를 만들거나 브랜치를 만들거나 PR을 열기 전에 읽는다. 변경은 PR로만 한다.
+`git-manager` Codex 워커가 유지하는 문서다. 이슈 워크트리를 운영하거나 PR을 열기 전에 읽는다. 변경은 PR로만 한다.
 
 ## 모델: 트렁크 기반
 
@@ -26,19 +26,9 @@
 
 ## 이슈 워크트리
 
-- 한 이슈는 하나의 Orca 워크트리에서 진행한다. 오케스트레이터가 이슈 시작 시 만든다.
-
-```bash
-orca worktree create \
-  --name feat-12-collector-resume \
-  --branch feat/12-collector-resume \
-  --base-branch origin/main \
-  --no-parent \
-  --json
-```
-
-- 출력에서 확인한 워크트리 id/selector(예: `id:<repoId>::<path>`)를 implementer·verifier·git-manager·code-reviewer 워커의 `--worktree` selector로 쓴다.
-- 오케스트레이터가 이미 그 이슈 워크트리 안에 있을 때만 `--worktree current`를 쓴다.
+- 한 이슈는 하나의 Orca 워크트리(= 해당 이슈 브랜치)에서 진행한다. 오케스트레이터가 이슈 시작 시 Orca 워크트리 생성 권한으로 만든다. 이는 기존 로컬 checkout의 브랜치 전환이 아니며, 생성 명령·selector 사용법은 `docs/agents/team.md`를 단일 기준으로 따른다.
+- `git-manager` Codex 워커는 그 이슈 워크트리 안에서 브랜치 계획을 확정하고, 커밋 이력 정리·`main` 최신화 merge·push·PR 생성·업데이트·squash merge·원격·로컬 브랜치 삭제를 담당한다. 새 이슈 브랜치를 만들거나 다른 로컬 checkout으로 전환하지 않는다.
+- 서로 독립적인 이슈는 별도 Orca 워크트리에서 병렬로 진행할 수 있다. 생성 명령과 selector는 `docs/agents/team.md`를 따르며, 같은 워크트리나 같은 파일을 두 쓰기 워커가 동시에 수정하지 않는다.
 
 ## 이슈별 브랜치 계획
 
@@ -69,6 +59,5 @@ orca worktree create \
 
 ## 직렬화
 
-- checkout·브랜치 전환은 `git-manager`만 한다. 다른 역할은 checkout하지 않는다.
-- 한 이슈 워크트리에서는 한 번에 하나의 쓰기 워커만 실행한다. 앞 워커가 `worker_done`으로 끝난 뒤 다음 역할 워커를 스폰한다.
-- 서로 독립적인 이슈는 별도 `orca worktree create` 워크트리에서 병렬로 진행할 수 있다. 같은 워크트리나 같은 파일을 두 쓰기 워커가 동시에 수정하지 않는다.
+- 한 이슈 워크트리에서는 한 번에 하나의 쓰기 워커만 실행한다. 앞 워커가 `worker_done`으로 끝난 뒤 다음 역할 워커를 스폰한다. 역할 순서·스폰 명령은 `docs/agents/team.md`를 따른다.
+- 오케스트레이터는 이슈 워크트리를 만드는 것 외에 push·PR·merge·기존 로컬 checkout의 브랜치 전환 등 git 이력 조작을 하지 않는다.

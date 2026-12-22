@@ -6,7 +6,7 @@ PR을 열거나, 리뷰하거나, 머지할 때 읽는다. PR 절차의 단일 �
 
 1. 오케스트레이터가 이슈 워크트리의 `git-manager` Codex 워커에게 `.github/pull_request_template.md` 형식의 초안(제목·본문·변경 파일·검증 계획·리스크)을 만들게 한다.
 2. 오케스트레이터가 초안을 사용자에게 그대로 보여주고 명시적 승인을 요청한다.
-3. 사용자가 "진행/열어/승인"으로 답하면 오케스트레이터가 같은 `git-manager` 워커에 후속 지시(`orca orchestration send --to dispatch:<id>`)를 보내 push + `gh pr create`를 실행하게 한다.
+3. 사용자가 "진행/열어/승인"으로 답하면 오케스트레이터가 같은 `git-manager` 워커에 후속 지시(`orca orchestration send --environment local --to dispatch:<id>`)를 보내 push + `gh pr create`를 실행하게 한다.
 
 완료: PR URL 확보.
 
