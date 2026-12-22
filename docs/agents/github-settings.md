@@ -62,7 +62,7 @@ gh api repos/RaeunYu/archive-docent --jq '{default_branch,allow_merge_commit,all
 ```
 
 - 레포 설정은 merge/rebase/squash를 모두 허용하지만, ruleset이 `squash`만 허용하므로 **실효 머지 방식은 squash**다.
-- `delete_branch_on_merge: false` → 머지 후 브랜치 삭제는 `git-manager`가 수행한다.
+- `delete_branch_on_merge: false` → 원격 브랜치 삭제는 `git-manager`가 `gh pr merge --squash --delete-branch`로 머지 시 수행한다. 로컬 이슈 워크트리 제거·로컬 브랜치 정리·기본 `main` 워크트리의 `git pull --ff-only`는 오케스트레이터가 머지 후 수행한다(`docs/agents/team.md`).
 - `has_issues: true` → GitHub Issues 사용 가능.
 
 ## ruleset 강제 vs 정책 전용
@@ -74,7 +74,7 @@ gh api repos/RaeunYu/archive-docent --jq '{default_branch,allow_merge_commit,all
 | `main` force-push·삭제 차단 | ruleset `non_fast_forward`/`deletion` | **예** |
 | force-push 전면 금지(작업 브랜치 포함) | 프롬프트 계약(`git-manager`) | 아니오 — ruleset은 `main`만 차단 |
 | 역할 분리·권한(누가 무엇을 쓰는가) | 프롬프트 계약 + 오케스트레이터 조율 + 최종 검토 | 아니오 |
-| 구현/문서 커밋은 작업 소유자, push·머지는 `git-manager` | 프롬프트 계약 | 아니오 |
+| 구현/문서 커밋은 작업 소유자, push·원격 머지는 `git-manager`, 머지 후 로컬 정리는 오케스트레이터 | 프롬프트 계약 | 아니오 |
 | 리뷰 코멘트 1건·Verdict 포맷·심각도 기준 | `code-reviewer` 계약 | 아니오 |
 | Orca 워커 스폰과 역할 순서 | 오케스트레이터가 `worker-start` 호출 (`AGENTS.md`·`docs/agents/team.md`) | 아니오 |
 | 모든 워커 Codex 사용 | 오케스트레이터 계약(`--agent codex`) | 아니오 |

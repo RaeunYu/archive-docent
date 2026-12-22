@@ -5,7 +5,7 @@
 
 ## 핵심 원칙
 
-- **PR-only**: 모든 코드 변경은 PR로만 `main`에 반영한다. 이슈 시작 시 오케스트레이터가 Orca 워크트리 생성으로 이슈 워크트리(= 해당 이슈 브랜치)를 준비하고, 그 밖의 브랜치 계획 확정·이력 정리·`main` 최신화 merge·push·PR·squash merge·브랜치 삭제는 `git-manager` 워커가 맡는다. 구현 커밋은 `implementer`/`docs-writer` 워커가 이슈 워크트리 브랜치에 남긴다.
+- **PR-only**: 모든 코드 변경은 PR로만 `main`에 반영한다. 이슈 시작 시 오케스트레이터가 Orca 워크트리 생성으로 이슈 워크트리(= 해당 이슈 브랜치)를 준비하고, 그 밖의 브랜치 계획 확정·이력 정리·PR 전 `main` 최신화 merge·push·PR·squash merge·원격 브랜치 삭제는 `git-manager` 워커가 맡는다. 머지 후 로컬 정리(이슈 워크트리 제거, `main` worktree의 `git pull --ff-only`, 남은 로컬 브랜치 정리)는 오케스트레이터가 맡는다. 구현 커밋은 `implementer`/`docs-writer` 워커가 이슈 워크트리 브랜치에 남긴다.
 - **1 PR = 1 이슈**: 코드 PR은 이슈에 연결한다(`Closes #N`). chore/docs 변경은 이슈 없이 진행할 수 있다.
 - **초안 승인 후 PR**: PR을 열기 전에 `git-manager`가 초안(제목·본문·변경 요약·검증 계획)을 만들고, 오케스트레이터가 사용자에게 제시해 **명시적 승인**을 받는다. 승인 전에는 push하지 않는다.
 - **리뷰 1건**: `code-reviewer`는 PR당 요약 리뷰 코멘트 1건을 유지한다(재리뷰는 기존 코멘트 수정 또는 같은 스레드에 1건만 추가). push마다 재리뷰하지 않고, Verdict + 심각도 표로 남긴다.
@@ -19,15 +19,15 @@
 
 | 역할 | 한 줄 책임 |
 |---|---|
-| **오케스트레이터(메인 세션)** | 사용자 대화, Orca 워크트리 생성·워커 스폰·조율, 최종 보고 |
+| **오케스트레이터(메인 세션)** | 사용자 대화, Orca 워크트리 생성·워커 스폰·조율, 머지 후 로컬 정리, 최종 보고 |
 | implementer | 이슈 구현 + 테스트 작성, 이슈 워크트리 브랜치에 커밋 |
 | verifier | 독립 검증(SQLite 무결성·API 쿼터 원장·재개 동작) |
-| git-manager | 이슈 워크트리 안 브랜치 계획 확정·이력 정리·`main` 최신화 merge·push·PR·squash merge·브랜치 삭제 |
+| git-manager | 이슈 워크트리 안 브랜치 계획 확정·이력 정리·PR 전 `main` 최신화 merge·push·PR·squash merge·원격 브랜치 삭제(로컬 브랜치 삭제·`main` checkout/pull 없음) |
 | code-reviewer | 읽기 전용 PR/이슈 리뷰, Verdict 게시 |
 | issue-triager | 이슈 트래커 읽기·쓰기(분류 라벨·agent brief·브랜치 계획 초안), 코드·git 쓰기 없음 |
 | docs-writer | `CONTEXT.md`/ADR/README 등 문서, 이슈 워크트리 브랜치에 커밋 |
 
-역할·권한·스폰 규칙과 실행 명령의 단일 기준은 `docs/agents/team.md`다. 오케스트레이터는 필요한 역할만 워커로 스폰하고, 각 워커의 완료 보고를 확인한 뒤 다음 단계 워커를 시작한다. 오케스트레이터는 코드 구현·리뷰 게시·git 이력 조작(push·PR·merge·기존 로컬 checkout의 브랜치 전환)을 직접 하지 않으며, Orca 이슈 워크트리 생성만 예외적으로 수행한다(명령은 `docs/agents/team.md`).
+역할·권한·스폰 규칙과 실행 명령의 단일 기준은 `docs/agents/team.md`다. 오케스트레이터는 필요한 역할만 워커로 스폰하고, 각 워커의 완료 보고를 확인한 뒤 다음 단계 워커를 시작한다. 오케스트레이터는 코드 구현·리뷰 게시·git 이력 조작(push·PR·merge 실행·기존 로컬 checkout의 브랜치 전환)을 직접 하지 않으며, Orca 이슈 워크트리 생성과 머지 후 로컬 정리(`orca worktree rm`, `main` worktree에서 `git pull --ff-only`, 남은 로컬 브랜치 정리)만 예외로 수행한다(명령은 `docs/agents/team.md`).
 
 **중요**: Orca는 오케스트레이터가 `worker-start`를 **직접 호출할 때만** 워커를 만든다. “이슈 #N 처리해줘” 같은 요청만으로 Orca가 워커·리뷰어·git-manager를 자동으로 띄우지는 않는다.
 
@@ -38,7 +38,7 @@
 개발 작업 세션을 시작할 때:
 
 1. Orca CLI는 `$ORCA_CLI_COMMAND`(없으면 `orca`)를 쓰고, 로컬 명령에는 `--environment local`을 붙인다. 이 프로젝트의 전체 Orca 예시와 적용 범위는 `docs/agents/team.md`를 따른다.
-2. `orca orchestration worker-list --environment local --json`으로 감독 워커의 터미널 리소스 회계와 Run 바인딩 범위를 확인한다(기본은 호출 터미널에 바인딩된 Run, 바인딩이 없으면 전체 Run이며 `scope.source`로 확인). 다음 행동은 `orca orchestration worker-show --environment local --full --json`의 `projection.nextAction`(kind/argv)과 `worker-start --json` 영수증의 `next`를 구분해 판단한다(상세는 `docs/agents/team.md`).
+2. `orca orchestration worker-list --environment local --json`으로 감독 워커의 터미널 리소스 회계와 Run 바인딩 범위를 확인한다(기본은 호출 터미널에 바인딩된 Run, 바인딩이 없으면 전체 Run이며 `scope.source`로 확인). 다음 행동은 `orca orchestration worker-show --environment local --full --json`의 `projection.nextAction`(kind/argv)과 `worker-start --json` 응답을 구분해 판단한다: 정상(`ready`) 요약의 `next`는 다음 행동 안내이고, 오류 `--full --json`은 `next` 없이 `failedStage`·`recovery`·`nextCommands`를 주며, 오류 요약 `--json`은 `next`가 `recovery`로 치환된다(상세는 `docs/agents/team.md`).
 3. `gh pr list --state open --json number,title,labels,author`로 열려 있는 PR과 라벨을 확인한다.
 4. `gh issue list --state open --label ready-for-agent`로 리뷰·구현 대기 이슈를 확인한다.
 
@@ -52,19 +52,19 @@
 4. **PR 초안 승인** — `git-manager` 워커가 초안을 쓰고 오케스트레이터가 사용자에게 제시한다. 완료: 사용자의 명시적 승인("진행/열어/승인")을 받았다.
 5. **PR 생성** — `git-manager` 워커가 push 후 `gh pr create`로 PR을 연다. 완료: PR URL이 생겼다.
 6. **리뷰** — PR 생성 직후 `code-reviewer` 워커를 스폰해 1회 리뷰한다(`skip-agent-review` 라벨이면 생략). REQUEST_CHANGES면 작업 소유자가 수정하고 1회 재리뷰한다. 완료: `Verdict: APPROVE`.
-7. **머지** — 사용자가 "머지해"라고 지시하고 APPROVE가 유효하면 `git-manager` 워커가 squash merge 후 브랜치를 삭제한다. 사용자가 GitHub UI에서 직접 머지해도 된다. 완료: `main`에 반영되었다.
+7. **머지·머지 후 정리** — 사용자가 "머지해"라고 지시하고 APPROVE가 유효하면 `git-manager` 워커가 이슈 워크트리에서 `gh pr merge <번호> --squash --delete-branch`로 원격 squash merge와 원격 브랜치 삭제를 수행한다. 이어 오케스트레이터가 머지 후 로컬 정리(`orca worktree rm`, `main` worktree에서 `git pull --ff-only`, 남은 로컬 브랜치 정리)를 수행한다. 사용자가 GitHub UI에서 직접 머지해도 된다. 완료: `main`에 반영되고 머지 후 로컬 정리까지 끝났다.
 
 코드 변경이 없는 이슈 리뷰는 사용자가 이슈에 `ready-for-agent` 라벨을 붙이거나 코멘트로 태그하면, 다음 세션 시작 시 오케스트레이터가 스캔해 `code-reviewer` 워커에게 넘긴다.
 
 ## 워커 운영 요약
 
 - **스폰·selector·순서·후속 작업·완료 확인**의 상세 명령과 `--environment local` 적용 범위는 `docs/agents/team.md`를 단일 기준으로 따른다.
-- 오케스트레이터는 이슈 워크트리를 만드는 것 외에 코드 수정·git 조작·리뷰 게시를 하지 않는다. 같은 이슈의 역할 워커는 앞 워커가 `worker_done`으로 끝난 뒤에만 다음 워커를 시작한다.
+- 오케스트레이터는 이슈 워크트리 생성과 머지 후 로컬 정리 외에 코드 수정·git 조작·리뷰 게시를 하지 않는다. 같은 이슈의 역할 워커는 앞 워커가 `worker_done`으로 끝난 뒤에만 다음 워커를 시작한다.
 - `issue-triager`는 이슈 트래커(라벨·코멘트·agent brief)에 쓰기가 허용되며 코드·소스 파일과 git 상태는 쓰지 않는다.
 
 ## 하드 가드레일
 
-- force-push는 모든 브랜치에서 금지. `main` 직접 push와 브랜치 강제 삭제를 금지한다. 브랜치 삭제는 `git-manager`가 머지 후에만 한다. `main` 최신화는 merge를 쓴다.
+- force-push는 모든 브랜치에서 금지. `main` 직접 push를 금지한다. 원격 브랜치 삭제는 `git-manager`가 머지 시 `gh pr merge --squash --delete-branch`로만 하고, 로컬 브랜치 강제 삭제(`git branch -D`)는 머지 후 로컬 정리에서 PR `MERGED`와 원격 브랜치 삭제를 확인한 오케스트레이터만 한다. `main` 최신화는 PR 전 merge, 머지 후 기본 `main` 워크트리의 `git pull --ff-only`를 쓴다.
 - 초안 승인 전 PR 생성 금지. 승인 없는 머지 금지.
 - 비밀·토큰·`.env`·서비스 키 커밋 금지. `data/`의 로컬 DB·로그 커밋 금지.
 - `code-reviewer`는 코드를 수정하지 않는다(읽기 전용). `implementer`는 자기 PR을 리뷰하지 않는다.

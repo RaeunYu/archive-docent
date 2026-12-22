@@ -60,15 +60,16 @@ Verdict: APPROVE | REQUEST_CHANGES
 
 - 인라인 리뷰는 Phase 2(정식 리뷰 API·이벤트)에서 도입한다. Phase 1은 요약 코멘트 1건에 Critical/Major만 표로 남기고 Minor 이하·칭찬은 접기로 넣는다.
 - Critical/Major가 남아 있으면 `REQUEST_CHANGES`, 아니면 `APPROVE`.
-- 자기 PR에 대한 공식 GitHub approve는 불가능하다. **Verdict 코멘트가 승인 기록**이고, 최종 승인·머지 결정은 사용자가 한다. 사용자가 지시하면 `git-manager`가 머지한다.
+- 자기 PR에 대한 공식 GitHub approve는 불가능하다. **Verdict 코멘트가 승인 기록**이고, 최종 승인·머지 결정은 사용자가 한다. 사용자가 지시하면 `git-manager`가 머지 명령을 실행하고 오케스트레이터가 머지 후 로컬 정리를 수행한다.
 - 실제 API 호출이 필요한 변경은 PR 검증에서 자동 실행하지 않는다. 사용자 승인·실행 범위·예상 쿼터 소모를 PR에 명시한다.
 
-## 4. 머지
+## 4. 머지와 머지 후 로컬 정리
 
 - 전제: 사용자의 명시적 머지 지시 + 최신 커밋 기준 `Verdict: APPROVE`.
-- 오케스트레이터가 같은 이슈 워크트리의 `git-manager` Codex 워커에게 후속 지시를 보내 `gh pr merge <번호> --squash --delete-branch`를 실행하고 `main`을 pull 하게 한다.
+- 오케스트레이터가 같은 이슈 워크트리의 `git-manager` Codex 워커에게 후속 지시를 보내 `gh pr merge <번호> --squash --delete-branch`를 실행하게 한다. 이 명령은 원격 squash merge와 원격 브랜치 삭제만 담당한다. 로컬 이슈 브랜치 삭제와 `main` checkout/pull은 `git-manager`의 책임이 아니며, `git-manager`는 이슈 워크트리에서 `main`으로 checkout하거나 `main`을 pull하지 않는다.
+- `git-manager`가 머지 완료를 보고하면 오케스트레이터가 머지 후 로컬 정리를 수행한다: 이슈 워크트리 제거(`orca worktree rm --environment local --worktree <이슈 워크트리 selector> --force --json`, 지원 시 `--delete-branch`), 기본 `main` 워크트리에서 `git pull --ff-only origin main`, PR `MERGED`와 원격 브랜치 삭제 확인 후 남은 로컬 이슈 브랜치 `git branch -D <이슈 브랜치>`. `--force`는 사용자의 명시적 머지 지시 후 로컬 정리일 때만 쓴다. 명령·순서의 단일 기준은 `docs/agents/team.md`다.
 - 사용자의 GitHub UI 직접 머지는 사용자 권한이며 에이전트 게이트(지시+APPROVE) 밖이다(허용).
-- 완료: `main`에 squash 커밋 1개, 원격 브랜치 삭제.
+- 완료: `main`에 squash 커밋 1개, 원격 브랜치 삭제, 오케스트레이터의 머지 후 로컬 정리 완료.
 
 ## 5. 예외와 실패 처리
 
