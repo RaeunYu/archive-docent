@@ -96,7 +96,7 @@ orca orchestration send \
 ### Run·워커 확인 필드
 
 - `worker-list`는 감독 워커의 터미널 리소스 회계(Task 상태와 별개)를 반환한다. `--run`을 생략하면 호출 터미널에 바인딩된 Run 범위(없으면 전체 Run)를 기준으로 하며, `scope.source`가 `flag`/`bound`/`all` 중 어디서 범위가 정해졌는지 알려준다. `--full --json`에서는 각 행의 `projection.nextAction.kind`와 `projection.nextAction.argv`를 확인할 수 있다.
-- `worker-show --full --json`의 단일 워커 레코드에서는 `projection.nextAction`(`kind`/`argv`)을 기준으로 다음 행동을 판단한다. `worker-start --json` 영수증의 `next`(있을 때)는 시작 실패·미관찰 시작 등 시작 시점의 복구 안내다. `nextAction`이 없거나 `kind`가 `none`이면 별도 조작을 추정하지 않는다.
+- `worker-show --full --json`의 단일 워커 레코드에서는 `projection.nextAction`(`kind`/`argv`)을 기준으로 현재 상태의 다음 행동을 판단한다. `worker-start --json` 영수증의 `next`는 정상 시작에서도 “Orca가 워커 보고 시 깨운다”는 다음 행동을 안내하며, `failedStage`/오류 응답에서는 복구 안내를 제공한다. 두 필드를 섞지 않는다.
 - 오케스트레이터는 워커가 `worker_done`을 보고하면 `worker-read`/`worker-show`로 결과를 확인하고, 문서의 역할별 실행 흐름에 따라 다음 역할을 시작한다.
 
 ## 역할별 실행 흐름
